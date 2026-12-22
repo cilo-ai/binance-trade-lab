@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>Binance Trade Lab V2</title>
+<title>Binance Trade Lab V3</title>
 <style>
 :root{color-scheme:dark;--bg:#0b1020;--panel:#141c31;--muted:#91a0bd;--line:#26324d;--green:#35d49a;--red:#ff687d;--blue:#7ba7ff}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:#eef3ff;font:15px -apple-system,BlinkMacSystemFont,Segoe UI,sans-serif;padding:env(safe-area-inset-top) 14px env(safe-area-inset-bottom)}
@@ -16,14 +16,14 @@ button{border:0;border-radius:11px;padding:13px 14px;font-weight:700;font-size:1
 </style>
 </head>
 <body><main>
-<h1>Binance Trade Lab</h1><span class="tag">V2 • LONG / SHORT PAPER TRADING</span>
+<h1>Binance Trade Lab</h1><span class="tag">V3 • MULTI-TIMEFRAME PAPER TRADING</span>
 <p>iPhone için mobil web uygulaması. Binance Spot piyasa verilerini izler; yükseliş ve düşüş yönünde yalnızca sanal işlemler yapar. Gerçek emir göndermez.</p>
 
 <section class="panel">
 <h3>Kontroller</h3>
 <div class="grid">
 <div><label>Parite</label><select id="symbol"><option>BTCUSDT</option><option>ETHUSDT</option><option>BNBUSDT</option><option>SOLUSDT</option><option>XRPUSDT</option></select></div>
-<div><label>Mum periyodu</label><select id="interval"><option>1m</option><option selected>5m</option><option>15m</option><option>1h</option></select></div>
+<div><label>Analiz zaman dilimleri</label><div class="status">1m + 5m + 15m birlikte</div></div>
 <div><label>Başlangıç sanal bakiye (USDT)</label><input id="capital" type="number" min="100" value="1000"></div>
 <div><label>İşlem başına risk (%)</label><input id="risk" type="number" min="0.1" max="2" step="0.1" value="0.5"></div>
 <div><label>Stop ATR katsayısı</label><input id="sl" type="number" min="0.5" max="4" step="0.1" value="1.5"></div>
@@ -39,8 +39,8 @@ button{border:0;border-radius:11px;padding:13px 14px;font-weight:700;font-size:1
 <div class="metric"><small>Son fiyat</small><b id="price">—</b></div>
 <div class="metric"><small>Strateji sinyali</small><b id="signal">—</b></div>
 <div class="metric"><small>RSI (14)</small><b id="rsi">—</b></div>
-<div class="metric"><small>Sinyal puanı</small><b id="score">—</b></div>
-</div><p class="note" id="updated">Henüz veri yok.</p><canvas id="chart" width="700" height="180"></canvas>
+<div class="metric"><small>LONG / SHORT puanı</small><b id="score">—</b></div>
+</div><p class="note" id="updated">Henüz veri yok.</p><div class="status" id="analysis">Analiz bekleniyor…</div><canvas id="chart" width="700" height="180"></canvas>
 </section>
 
 <section class="panel">
@@ -56,89 +56,72 @@ button{border:0;border-radius:11px;padding:13px 14px;font-weight:700;font-size:1
 <h3>İşlem geçmişi</h3><div class="scroll"><table><thead><tr><th>Zaman</th><th>İşlem</th><th>Fiyat</th><th>Not</th></tr></thead><tbody id="history"><tr><td colspan="4" class="muted">Henüz işlem yok.</td></tr></tbody></table></div>
 </section>
 <section class="panel"><h3>Strateji ve sınırlar</h3>
-<p class="note">BUY puanı: EMA 9 > EMA 21 (+1), fiyat VWAP proxy üzerinde (+1), RSI 50–68 (+1), hacim 20 mum ortalamasının üzerinde (+1). 3+ puan BUY; -2 veya altı SELL; diğerleri WAIT. BUY LONG, SELL SHORT açabilir; ters sinyal açık pozisyonu kapatır. Stop ve hedef ATR ile hesaplanır. Bu kural tabanlı bir prototiptir; eğitilmiş yapay zekâ değildir ve kâr garantisi vermez.</p>
+<p class="note">V3; 1m, 5m ve 15m trend uyumu, EMA, RSI, MACD, hacim ve yakın destek/direnç alanlarını puanlar. LONG veya SHORT puanı 70/100 altında kalırsa WAIT verir. Stop ve hedef ATR ile hesaplanır. Puan, gerçekleşme olasılığı değildir; stratejinin sinyal gücü ölçüsüdür.</p>
 <p class="note">V2 test amaçlıdır. Gerçek para veya API anahtarı kullanmayın. Mobil Safari sekmesi arka planda kaldığında yenileme durabilir; 7/24 çalışma garantisi yoktur.</p></section>
 </main>
 <script>
 const $=id=>document.getElementById(id);
 let candles=[], running=false, timer=null, state={cash:1000,qty:0,side:null,entry:0,stop:0,target:0,trades:[],last:null,entryCandle:null};
-const fee=0.1;
+const fee=0.1, THRESHOLD=70;
 function num(id,def){let v=Number($(id).value);return Number.isFinite(v)?v:def}
 function fmt(v,n=2){return Number(v).toLocaleString('en-US',{minimumFractionDigits:n,maximumFractionDigits:n})}
+async function getKlines(symbol,interval){
+ const res=await fetch(`https://api.binance.com/api/v3/klines?symbol=${symbol}&interval=${interval}&limit=250`);
+ if(!res.ok)throw Error(`${interval} veri hatası: ${res.status}`);
+ const raw=await res.json();
+ return raw.slice(0,-1).map(k=>({t:k[0],o:+k[1],h:+k[2],l:+k[3],c:+k[4],v:+k[5]}));
+}
 async function load(){
  try{
-  const sym=$('symbol').value, itv=$('interval').value;
-  const res=await fetch(`https://api.binance.com/api/v3/klines?symbol=${sym}&interval=${itv}&limit=250`);
-  if(!res.ok)throw Error('Binance API yanıtı: '+res.status);
-  const raw=await res.json();
-  candles=raw.map(k=>({t:k[0],o:+k[1],h:+k[2],l:+k[3],c:+k[4],v:+k[5]}));
-  analyze();
+  const sym=$('symbol').value;
+  const [m1,m5,m15]=await Promise.all([getKlines(sym,'1m'),getKlines(sym,'5m'),getKlines(sym,'15m')]);
+  candles=m1;analyze(m1,m5,m15);
  }catch(e){$('status').textContent='Veri alınamadı: '+e.message+' • İnternet bağlantısını kontrol edin.'}
 }
-function ema(a,p){let k=2/(p+1),out=[];a.forEach((v,i)=>out.push(i? v*k+out[i-1]*(1-k):v));return out}
-function analyze(){
- const closes=candles.map(x=>x.c), vols=candles.map(x=>x.v), last=candles.at(-1);
- let ef=ema(closes,9),es=ema(closes,21),g=0,l=0;
- for(let i=closes.length-14;i<closes.length;i++){let d=closes[i]-closes[i-1];g+=Math.max(d,0);l+=Math.max(-d,0)}
- let rsi=l===0?100:100-100/(1+(g/14)/(l/14));
- let tr=[];for(let i=1;i<candles.length;i++){let x=candles[i],prev=candles[i-1];tr.push(Math.max(x.h-x.l,Math.abs(x.h-prev.c),Math.abs(x.l-prev.c)))}
- let atr=tr.slice(-14).reduce((a,b)=>a+b,0)/14;
- let vwap=0,vs=0;for(let x of candles.slice(-20)){vwap+=x.c*x.v;vs+=x.v}vwap/=vs||1;
- let avg=vols.slice(-20).reduce((a,b)=>a+b,0)/20,score=(ef.at(-1)>es.at(-1)?1:-1)+(last.c>vwap?1:-1)+(rsi>50&&rsi<68?1:(rsi>75||rsi<30?-1:0))+(last.v>avg?1:0);
- let sig=score>=3?'BUY':score<=-2?'SELL':'WAIT';
- $('price').textContent=fmt(last.c, last.c<1?5:2)+' USDT';$('signal').textContent=sig;$('signal').className=score>=3?'green':score<=-2?'red':'';
- $('rsi').textContent=fmt(rsi,1);$('score').textContent=score+'/4';$('updated').textContent='Son mum: '+new Date(last.t).toLocaleString('tr-TR')+' • Binance Spot';
- draw(closes);
- if(running) trade(last,atr,sig);
- render(last.c);
+function ema(a,p){let k=2/(p+1),out=[];a.forEach((v,i)=>out.push(i?v*k+out[i-1]*(1-k):v));return out}
+function rsi(a,p=14){if(a.length<p+1)return 50;let g=0,l=0;for(let i=a.length-p;i<a.length;i++){let d=a[i]-a[i-1];g+=Math.max(d,0);l+=Math.max(-d,0)}return l===0?100:100-100/(1+g/l)}
+function macd(a){let e12=ema(a,12),e26=ema(a,26),line=a.map((_,i)=>e12[i]-e26[i]),sig=ema(line,9);return line.at(-1)-sig.at(-1)}
+function atrOf(cs){let tr=[];for(let i=1;i<cs.length;i++){let x=cs[i],pr=cs[i-1];tr.push(Math.max(x.h-x.l,Math.abs(x.h-pr.c),Math.abs(x.l-pr.c)))}return tr.slice(-14).reduce((a,b)=>a+b,0)/Math.max(1,Math.min(14,tr.length))}
+function trend(cs){let c=cs.map(x=>x.c),e9=ema(c,9).at(-1),e21=ema(c,21).at(-1);return e9>e21&&c.at(-1)>e21?1:e9<e21&&c.at(-1)<e21?-1:0}
+function analyze(m1,m5,m15){
+ if(m1.length<40||m5.length<40||m15.length<40)return;
+ const last=m1.at(-1),cl=m1.map(x=>x.c),vol=m1.map(x=>x.v),t1=trend(m1),t5=trend(m5),t15=trend(m15),r=rsi(cl),mh=macd(cl),e21=ema(cl,21).at(-1);
+ const avgVol=vol.slice(-21,-1).reduce((a,b)=>a+b,0)/20,volRatio=avgVol?last.v/avgVol:1;
+ const recent=m1.slice(-50,-1),support=Math.min(...recent.map(x=>x.l)),resistance=Math.max(...recent.map(x=>x.h));
+ const nearResistance=(resistance-last.c)/last.c<0.0025,nearSupport=(last.c-support)/last.c<0.0025;
+ let long=0,short=0,parts=[];
+ const add=(name,dir,points)=>{if(dir>0)long+=points;else if(dir<0)short+=points;parts.push(`${name}: ${dir>0?'LONG':dir<0?'SHORT':'nötr'}`)};
+ add('15m trend',t15,20);add('5m trend',t5,20);add('1m trend',t1,10);
+ add('EMA 9/21',ema(cl,9).at(-1)>e21?1:-1,10);
+ add('MACD',mh>0?1:mh<0?-1:0,15);
+ add('RSI',r>=52&&r<=70?1:r<=48&&r>=30?-1:0,10);
+ let vdir=volRatio>=1.15?(last.c>last.o?1:last.c<last.o?-1:0):0;add('Hacim',vdir,5);
+ // Avoid entries directly into nearby opposing levels; reward available room.
+ if(nearResistance)short+=10;else long+=5;
+ if(nearSupport)long+=10;else short+=5;
+ const lScore=Math.min(100,long),sScore=Math.min(100,short);
+ let sig='WAIT',score=Math.max(lScore,sScore);
+ if(lScore>=THRESHOLD&&lScore>sScore)sig='BUY';else if(sScore>=THRESHOLD&&sScore>lScore)sig='SELL';
+ $('price').textContent=fmt(last.c,last.c<1?5:2)+' USDT';$('signal').textContent=sig;$('signal').className=sig==='BUY'?'green':sig==='SELL'?'red':'';
+ $('rsi').textContent=fmt(r,1);$('score').textContent=`L ${lScore} / S ${sScore}`;
+ $('updated').textContent='Son kapanmış 1m mum: '+new Date(last.t).toLocaleString('tr-TR')+' • 1m/5m/15m';
+ $('analysis').textContent=`LONG ${lScore}/100 • SHORT ${sScore}/100 • Eşik ${THRESHOLD}. ${parts.join(' | ')} | Hacim x${fmt(volRatio,2)} | ${nearResistance?'Direnç yakın':'Direnç mesafesi uygun'} / ${nearSupport?'Destek yakın':'Destek mesafesi uygun'}`;
+ draw(cl);if(running)trade(last,atrOf(m1),sig);render(last.c);
 }
 function trade(last,atr,sig){
  const price=last.c;
- const closePosition=(exit,reason)=>{
-  const gross=state.side==='LONG'?(exit-state.entry)*state.qty:(state.entry-exit)*state.qty;
-  const exitFee=state.qty*exit*fee/100;
-  state.cash+=gross-exitFee;
-  state.trades.unshift({t:new Date().toLocaleTimeString('tr-TR'),side:state.side==='LONG'?'LONG KAPAT':'SHORT KAPAT',price:exit,reason:`${reason} • K/Z ${fmt(gross-exitFee)}`});
-  state.qty=0;state.side=null;state.entry=state.stop=state.target=0;
- };
- if(state.qty>0){
-  let exit=null,reason='';
-  if(state.side==='LONG'){
-   if(last.l<=state.stop){exit=state.stop;reason='STOP'}
-   else if(last.h>=state.target){exit=state.target;reason='HEDEF'}
-   else if(sig==='SELL'){exit=price;reason='TERS SİNYAL'}
-  }else{
-   if(last.h>=state.stop){exit=state.stop;reason='STOP'}
-   else if(last.l<=state.target){exit=state.target;reason='HEDEF'}
-   else if(sig==='BUY'){exit=price;reason='TERS SİNYAL'}
-  }
-  if(exit!==null)closePosition(exit,reason);
-  return;
- }
- if(state.entryCandle===last.t)return;
- if((sig!=='BUY'&&sig!=='SELL')||atr<=0)return;
- const direction=sig==='BUY'?'LONG':'SHORT';
- const dist=atr*num('sl',1.5),riskCash=state.cash*num('risk',0.5)/100;
- const qty=Math.min(riskCash/dist,state.cash/(price*(1+fee/100)));
- if(!(qty>0)||!Number.isFinite(qty))return;
- state.cash-=qty*price*fee/100;
- state.qty=qty;state.side=direction;state.entry=price;
- state.stop=direction==='LONG'?price-dist:price+dist;
- state.target=direction==='LONG'?price+atr*num('tp',2.5):price-atr*num('tp',2.5);
- state.entryCandle=last.t;
- state.trades.unshift({t:new Date().toLocaleTimeString('tr-TR'),side:direction==='LONG'?'LONG AÇ':'SHORT AÇ',price,reason:'GİRİŞ'});
+ const closePosition=(exit,reason)=>{const gross=state.side==='LONG'?(exit-state.entry)*state.qty:(state.entry-exit)*state.qty;const exitFee=state.qty*exit*fee/100;state.cash+=gross-exitFee;state.trades.unshift({t:new Date().toLocaleTimeString('tr-TR'),side:state.side==='LONG'?'LONG KAPAT':'SHORT KAPAT',price:exit,reason:`${reason} • K/Z ${fmt(gross-exitFee)}`});state.qty=0;state.side=null;state.entry=state.stop=state.target=0;};
+ if(state.qty>0){let exit=null,reason='';if(state.side==='LONG'){if(last.l<=state.stop){exit=state.stop;reason='STOP'}else if(last.h>=state.target){exit=state.target;reason='HEDEF'}else if(sig==='SELL'){exit=price;reason='TERS SİNYAL'}}else{if(last.h>=state.stop){exit=state.stop;reason='STOP'}else if(last.l<=state.target){exit=state.target;reason='HEDEF'}else if(sig==='BUY'){exit=price;reason='TERS SİNYAL'}}if(exit!==null)closePosition(exit,reason);return;}
+ if(state.entryCandle===last.t)return;if((sig!=='BUY'&&sig!=='SELL')||atr<=0)return;
+ const direction=sig==='BUY'?'LONG':'SHORT',dist=atr*num('sl',1.5),riskCash=state.cash*num('risk',0.5)/100;
+ const qty=Math.min(riskCash/dist,state.cash/(price*(1+fee/100)));if(!(qty>0)||!Number.isFinite(qty))return;
+ state.cash-=qty*price*fee/100;state.qty=qty;state.side=direction;state.entry=price;state.stop=direction==='LONG'?price-dist:price+dist;state.target=direction==='LONG'?price+atr*num('tp',2.5):price-atr*num('tp',2.5);state.entryCandle=last.t;
+ state.trades.unshift({t:new Date().toLocaleTimeString('tr-TR'),side:direction==='LONG'?'LONG AÇ':'SHORT AÇ',price,reason:`GİRİŞ • Sinyal ${sig}`});
 }
-function render(price){
- let pnl=state.qty?(state.side==='LONG'?(price-state.entry)*state.qty:(state.entry-price)*state.qty):0;
- let eq=state.cash+pnl;
- $('cash').textContent=fmt(state.cash);$('equity').textContent=fmt(eq);$('qty').textContent=state.qty?(state.side==='SHORT'?'−':'+')+fmt(state.qty,6):'0';$('pnl').textContent=(pnl>=0?'+':'')+fmt(pnl);
- $('position').textContent=state.qty?`${state.side} açık • Giriş ${fmt(state.entry)} • Stop ${fmt(state.stop)} • Hedef ${fmt(state.target)}`:'Açık pozisyon yok.';
- $('history').innerHTML=state.trades.length?state.trades.slice(0,30).map(x=>`<tr><td>${x.t}</td><td>${x.side}</td><td>${fmt(x.price)}</td><td>${x.reason}</td></tr>`).join(''):'<tr><td colspan="4" class="muted">Henüz işlem yok.</td></tr>';
-}
-function draw(vals){let c=$('chart'),ctx=c.getContext('2d'),w=c.width,h=c.height;ctx.clearRect(0,0,w,h);let a=vals.slice(-100),min=Math.min(...a),max=Math.max(...a),span=max-min||1;ctx.strokeStyle='#35d49a';ctx.lineWidth=3;ctx.beginPath();a.forEach((v,i)=>{let x=i/(a.length-1)*w,y=h-12-(v-min)/span*(h-24);i?ctx.lineTo(x,y):ctx.moveTo(x,y)});ctx.stroke()}
-$('start').onclick=()=>{running=true;$('status').textContent='Sanal işlem çalışıyor. Sayfa açık kaldığı sürece güncellenir.';load();clearInterval(timer);timer=setInterval(load,12000)};
+function render(price){let pnl=state.qty?(state.side==='LONG'?(price-state.entry)*state.qty:(state.entry-price)*state.qty):0,eq=state.cash+pnl;$('cash').textContent=fmt(state.cash);$('equity').textContent=fmt(eq);$('qty').textContent=state.qty?(state.side==='SHORT'?'−':'+')+fmt(state.qty,6):'0';$('pnl').textContent=(pnl>=0?'+':'')+fmt(pnl);$('position').textContent=state.qty?`${state.side} açık • Giriş ${fmt(state.entry)} • Stop ${fmt(state.stop)} • Hedef ${fmt(state.target)}`:'Açık pozisyon yok.';$('history').innerHTML=state.trades.length?state.trades.slice(0,30).map(x=>`<tr><td>${x.t}</td><td>${x.side}</td><td>${fmt(x.price)}</td><td>${x.reason}</td></tr>`).join(''):'<tr><td colspan="4" class="muted">Henüz işlem yok.</td></tr>';}
+function draw(vals){let c=$('chart'),ctx=c.getContext('2d'),w=c.width,h=c.height,a=vals.slice(-100),min=Math.min(...a),max=Math.max(...a),span=max-min||1;ctx.clearRect(0,0,w,h);ctx.strokeStyle='#35d49a';ctx.lineWidth=3;ctx.beginPath();a.forEach((v,i)=>{let x=i/(a.length-1)*w,y=h-12-(v-min)/span*(h-24);i?ctx.lineTo(x,y):ctx.moveTo(x,y)});ctx.stroke();}
+$('start').onclick=()=>{running=true;$('status').textContent='V3 sanal işlem çalışıyor. Sayfa açık kaldığı sürece güncellenir.';load();clearInterval(timer);timer=setInterval(load,12000)};
 $('pause').onclick=()=>{running=false;clearInterval(timer);$('status').textContent='Sanal işlem durduruldu.'};
 $('reset').onclick=()=>{running=false;clearInterval(timer);state={cash:num('capital',1000),qty:0,side:null,entry:0,stop:0,target:0,trades:[],last:null,entryCandle:null};$('status').textContent='Sanal hesap sıfırlandı.';if(candles.length)render(candles.at(-1).c)};
-$('symbol').onchange=load;$('interval').onchange=load;
-state.cash=num('capital',1000);load();timer=setInterval(load,15000);
+$('symbol').onchange=load;state.cash=num('capital',1000);load();timer=setInterval(load,15000);
 </script></body></html>
